@@ -477,12 +477,20 @@
       width: 100%;
     }
 
+    .controls {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.6rem;
+      margin-bottom: 0.5rem;
+    }
+
     .play-btn {
       display: grid;
       place-items: center;
       width: 3.4rem;
       height: 3.4rem;
-      margin: 0 auto 0.5rem;
+      margin: 0;
       border: 0;
       border-radius: 50%;
       background: none;
@@ -497,6 +505,11 @@
     .play-btn:focus-visible { outline: 2px solid #999; outline-offset: 2px; }
 
     .play-btn svg { width: 2.3rem; height: 2.3rem; fill: currentColor; grid-area: 1 / 1; }
+    /* rewind: a toggle, lit up while it is winding the song back */
+    .rewind-btn { width: 2.9rem; height: 2.9rem; }
+    .rewind-btn svg { width: 1.9rem; height: 1.9rem; }
+    .rewind-btn.on { background: color-mix(in srgb, var(--seek-color) 20%, transparent); color: var(--seek-color); }
+
     .play-btn .icon-play { display: none; transform: translateX(2px); }
     .play-btn.is-paused .icon-play { display: block; }
     .play-btn.is-paused .icon-pause { display: none; }
@@ -628,6 +641,13 @@
         <p class="desc" id="drawer-body"></p>
 
         <div class="player empty" id="player">
+          <div class="controls">
+          <button class="play-btn rewind-btn" id="rewind-toggle" aria-label="Rewind" aria-pressed="false" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M11.4 6.2v11.6a.9.9 0 0 1-1.4.75l-7.6-5.8a.9.9 0 0 1 0-1.5L10 5.45a.9.9 0 0 1 1.4.75z" />
+              <path d="M21.4 6.2v11.6a.9.9 0 0 1-1.4.75l-7.6-5.8a.9.9 0 0 1 0-1.5L20 5.45a.9.9 0 0 1 1.4.75z" />
+            </svg>
+          </button>
           <button class="play-btn" id="play-toggle" aria-label="Pause" disabled>
             <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true">
               <rect x="6" y="5" width="4.2" height="14" rx="1.2" />
@@ -637,6 +657,7 @@
               <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />
             </svg>
           </button>
+          </div>
           <input type="range" id="seek" min="0" max="0" step="any" value="0" disabled aria-label="Song position" />
           <div class="times">
             <span id="time-now">0:00</span>
@@ -818,6 +839,7 @@
     const timeNow = document.getElementById("time-now");
     const timeTotal = document.getElementById("time-total");
     const playBtn = document.getElementById("play-toggle");
+    const rewindBtn = document.getElementById("rewind-toggle");
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const stackedQuery = window.matchMedia("(max-width: 860px)");
@@ -834,6 +856,7 @@
     let userPaused = false;
     let currentVolume = 0.85;
     let fxMode = null;         // background effect of whatever is active, e.g. "hearts"
+    let rewinding = false;     // the rewind button is on: the song keeps winding backwards
     const randomHoverCache = new Map();
     const tabEls = [];
 
@@ -877,6 +900,7 @@
 
       // when a song ends, go on to the next tab of the open disk
       el.addEventListener("ended", () => {
+        if (rewinding) return;
         const list = selectedItem && selectedItem.bookmarks;
         if (!list || list.length === 0) return;
 
@@ -972,6 +996,7 @@
       }
       tracks.forEach((t) => { if (t !== track) fadeAudio(t.el, 0, 250); });
       currentTrack = track;
+      setRewinding(false);                  // rewinding belongs to the song it was switched on for
       if (track) {
         ensureAnalyser(track);
         if (isPreview(track)) startAtMiddle(track);
@@ -1076,6 +1101,37 @@
       if (currentTrack) setPaused(!userPaused);
     });
 
+    /* ---------- rewind: wind the song backwards, like a tape, until the button is pressed again ---------- */
+    const REWIND_SPEED = 6;      // how many times faster than normal it winds back
+    let rewindAcc = 0;
+
+    function setRewinding(on) {
+      rewinding = !!on && !!currentTrack;
+      rewindAcc = 0;
+      rewindBtn.classList.toggle("on", rewinding);
+      rewindBtn.setAttribute("aria-pressed", rewinding ? "true" : "false");
+      rewindBtn.setAttribute("aria-label", rewinding ? "Stop rewinding" : "Rewind");
+    }
+
+    rewindBtn.addEventListener("click", () => {
+      if (currentTrack) setRewinding(!rewinding);
+    });
+
+    // browsers can't play audio backwards, so step the playhead back in small jumps while it plays
+    function rewindTick(dt) {
+      const el = currentTrack && currentTrack.el;
+      if (!el) return;
+      rewindAcc = Math.min(0.25, rewindAcc + dt);
+      if (rewindAcc < 0.07 || el.seeking) return;
+      const dur = el.duration;
+      if (!isFinite(dur) || dur <= 0) { rewindAcc = 0; return; }
+
+      let t = el.currentTime - rewindAcc * REWIND_SPEED;
+      if (t <= 0) t = Math.max(0, dur - 0.6);        // reached the start: keep going from the end
+      el.currentTime = t;
+      rewindAcc = 0;
+    }
+
     function updatePlayer() {
       const el = currentTrack ? currentTrack.el : null;
       const dur = el && isFinite(el.duration) ? el.duration : 0;
@@ -1085,6 +1141,7 @@
         seek.max = dur;
         seek.disabled = dur === 0;
         playBtn.disabled = dur === 0;
+        rewindBtn.disabled = dur === 0;
         timeTotal.textContent = fmtTime(dur);
         playerEl.classList.toggle("empty", dur === 0);
       }
@@ -1150,6 +1207,7 @@
         }
         const song = hover && hover.src !== item ? hover.src : null;
         openPanel(item, song);
+        setRewinding(false);
         if (currentTrack) currentTrack.el.currentTime = 0;   // clicking a disk restarts the song instead of continuing the preview
       });
 
@@ -1215,6 +1273,7 @@
         btn.addEventListener("click", () => {
           unlockAudio();
           selectTab(bm);
+          setRewinding(false);
           if (currentTrack) currentTrack.el.currentTime = 0;   // clicking a tab restarts its song
         });
 
@@ -1249,6 +1308,7 @@
     }
 
     function closePanel() {
+      setRewinding(false);
       userPaused = false;
       syncPlayButton();
       selectedItem = null;
@@ -1531,6 +1591,7 @@
       lastTime = now;
       const lvl = readLevel();
       playAmp += ((userPaused ? 0 : 1) - playAmp) * Math.min(1, dt * 6);
+      if (rewinding) rewindTick(dt);
       updatePlayer();
       updateFx(dt);
       let maxAmp = 0;
